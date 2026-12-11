@@ -16,11 +16,15 @@ OPENCODE = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config")))
 CLAUDE = Path.home() / ".claude/settings.json"
 MANIFEST = INSTALL / "manifest.json"
 UNCHECKED = object()
+CLAUDE_MOD = "integrations/claude/joro-keep-awake"
+PLUGIN_DIRS = "CLAUDE_CODE_PLUGIN_DIRS"
 FILES = ("scripts/windows/keep_awake.py", "scripts/windows/joro_watcher/__init__.py",
           "scripts/windows/joro_watcher/power.py", "integrations/opencode/index.js",
           "scripts/windows/joro_watcher/tray.py", "scripts/windows/joro_watcher/event_log.py",
           "scripts/windows/joro_watcher/power_snapshot.py",
           "scripts/windows/joro_watcher/snapshot_viewer.py",
+          CLAUDE_MOD + "/.claude-plugin/plugin.json", CLAUDE_MOD + "/hooks/hooks.json",
+          CLAUDE_MOD + "/hooks/register.ts", CLAUDE_MOD + "/hooks/rule.ts",
           "procedures/keep-awake.md", "setup-scripts/install_keep_awake.py", "VERSION")
 
 
@@ -44,41 +48,60 @@ def replace(path, data, before=UNCHECKED):
     temporary.replace(path)
 
 
-def hooks(settings, old_command, new_command):
+def remove_hooks(settings, command):
+    """Remove every settings-hook callback running Joro's former hook command."""
     result = json.loads(json.dumps(settings))
     if not isinstance(result, dict) or not isinstance(result.get("hooks", {}), dict):
         raise ValueError("Expected a settings object with hook groups")
-    groups = result.setdefault("hooks", {})
-    removable = {c for c in (old_command, new_command) if c}
-    if removable:
-        for event in list(groups):
-            retained = []
-            for group in groups[event]:
-                if not any(h.get("command") in removable for h in group.get("hooks", [])):
-                    retained.append(group)
-                    continue
-                callbacks = [h for h in group.get("hooks", []) if h.get("command") not in removable]
-                if callbacks:
-                    retained.append({**group, "hooks": callbacks})
-            if retained:
-                groups[event] = retained
-            else:
-                del groups[event]
-    if new_command:
-        for event in ("UserPromptSubmit", "PreToolUse", "Notification", "SessionEnd"):
-            group = {"hooks": [{"type": "command", "command": new_command, "timeout": 5}]}
-            if event == "Notification":
-                group["matcher"] = "idle_prompt"
-            groups.setdefault(event, []).append(group)
+    if not command or "hooks" not in result:
+        return result
+    groups = result["hooks"]
+    for event in list(groups):
+        retained = []
+        for group in groups[event]:
+            if not any(h.get("command") == command for h in group.get("hooks", [])):
+                retained.append(group)
+                continue
+            callbacks = [h for h in group.get("hooks", []) if h.get("command") != command]
+            if callbacks:
+                retained.append({**group, "hooks": callbacks})
+        if retained:
+            groups[event] = retained
+        else:
+            del groups[event]
     if not groups:
-        result.pop("hooks", None)
+        del result["hooks"]
     return result
 
 
-def edit_settings(old_command, new_command):
+def plugin_dirs(settings, old_dir, new_dir):
+    """Add or remove Joro's mod folder in Claude's plugin-folder list, keeping every other entry."""
+    result = json.loads(json.dumps(settings))
+    if not isinstance(result, dict) or not isinstance(result.get("env", {}), dict):
+        raise ValueError("Expected a settings object with an env object")
+    env = result.get("env", {})
+    current = env.get(PLUGIN_DIRS, "")
+    if not isinstance(current, str):
+        raise ValueError(f"Expected {PLUGIN_DIRS} to be a string")
+    ours = {os.path.normcase(os.path.normpath(d)) for d in (old_dir, new_dir) if d}
+    entries = [e for e in current.split(os.pathsep)
+               if e.strip() and os.path.normcase(os.path.normpath(e.strip())) not in ours]
+    if new_dir:
+        entries.append(new_dir)
+    if entries:
+        result.setdefault("env", {})[PLUGIN_DIRS] = os.pathsep.join(entries)
+    elif PLUGIN_DIRS in env:
+        del env[PLUGIN_DIRS]
+        if not env:
+            del result["env"]
+    return result
+
+
+def edit_settings(old_command, old_dir, new_dir):
+    """Remove Joro's former hook entries and point Claude at the current mod folder."""
     before = CLAUDE.read_bytes() if CLAUDE.exists() else None
     original = json.loads(before.decode("utf-8-sig")) if before is not None else {}
-    updated = hooks(original, old_command, new_command)
+    updated = plugin_dirs(remove_hooks(original, old_command), old_dir, new_dir)
     if updated == original:
         return
     if before is not None:
@@ -113,18 +136,21 @@ def install():
         owned[str(target)] = digest(data)
     for name in FILES:
         put(INSTALL / name, (SOURCE / name).read_bytes())
+    paths = (json.dumps({"python": sys.executable, "helper": str(helper)}) + "\n").encode()
     plugin = OPENCODE / "plugins/joro-keep-awake"
-    put(plugin / "config.json", (json.dumps({"python": sys.executable, "helper": str(helper)}) + "\n").encode())
+    put(plugin / "config.json", paths)
     put(plugin / "index.js", (SOURCE / "integrations/opencode/index.js").read_bytes())
+    mod = INSTALL / CLAUDE_MOD
+    put(mod / "config.json", paths)
     skill = (SOURCE / "procedures/keep-awake.md").read_text(encoding="utf-8")
     for key, value in {"[JORO-PYTHON]": sys.executable, "[JORO-HELPER]": str(helper),
                        "[JORO-INSTALLER]": str(INSTALL / "setup-scripts/install_keep_awake.py")}.items():
         skill = skill.replace(key, value)
     for directory in (Path.home() / ".claude/skills/joro-keep-awake", OPENCODE / "skills/joro-keep-awake"):
         put(directory / "SKILL.md", skill.encode("utf-8"))
-    command = '"' + sys.executable.replace("\\", "/") + '" "' + str(helper).replace("\\", "/") + '" hook'
-    edit_settings(previous.get("hook_command"), command)
-    replace(MANIFEST, (json.dumps({"version": version(), "files": owned, "hook_command": command}, indent=2) + "\n").encode())
+    # Earlier versions registered settings hooks; the mod replaces them.
+    edit_settings(previous.get("hook_command"), previous.get("claude_mod"), str(mod))
+    replace(MANIFEST, (json.dumps({"version": version(), "files": owned, "claude_mod": str(mod)}, indent=2) + "\n").encode())
     print(json.dumps({"installed": str(INSTALL), "helper": str(helper),
                       "startup_enabled_by_install": False, "started_by_install": False}))
 
@@ -138,7 +164,7 @@ def uninstall():
         raise RuntimeError("Close active Claude/OpenCode sessions first, then uninstall from a separate PowerShell window")
     subprocess.run([sys.executable, str(helper), "exit"], check=True)
     subprocess.run([sys.executable, str(helper), "startup-off"], check=True)
-    edit_settings(manifest["hook_command"], None)
+    edit_settings(manifest.get("hook_command"), manifest.get("claude_mod"), None)
     preserved = []
     for name, expected in manifest["files"].items():
         path = Path(name)

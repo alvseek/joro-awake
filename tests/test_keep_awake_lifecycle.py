@@ -242,7 +242,7 @@ class LifecycleTests(unittest.TestCase):
         return code, record
 
     def test_publisher_failure_records_type_and_frames_never_the_message(self):
-        hook = json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt_id": "p"})
+        hook = json.dumps({"hook_event_name": "JoroTurnStart", "session_id": "s", "prompt_id": "p"})
         with patch.object(helper, "claude_owner", side_effect=RuntimeError("secret prompt text")):
             code, record = self.command(["hook"], hook)
         self.assertEqual(code, 1)

@@ -1,0 +1,7 @@
+{
+  "name": "joro-keep-awake",
+  "version": "0.1.0",
+  "description": "Tells Joro Awake when a Claude Code turn starts and when it has really finished, so Windows can sleep once no work is left.",
+  "author": { "name": "Alvi (alvseek)" },
+  "license": "MIT"
+}

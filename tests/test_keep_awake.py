@@ -74,20 +74,28 @@ class KeepAwakeTests(unittest.TestCase):
         self.assertEqual(value["uncertain_claims"], 1)
         self.assertTrue(list((self.root / "claims").glob("*.json")))
 
-    def test_claude_stop_is_not_a_terminal_event(self):
+    def test_claude_turn_settles_only_for_its_own_prompt(self):
         with patch.object(helper, "claude_owner", return_value=os.getpid()):
-            common = {"session_id": "qa", "prompt_id": "turn"}
-            helper.claude_hook({**common, "hook_event_name": "UserPromptSubmit"})
-            helper.claude_hook({**common, "hook_event_name": "Stop"})
+            helper.claude_hook({"session_id": "qa", "prompt_id": "new", "hook_event_name": "JoroTurnStart"})
+            helper.claude_hook({"session_id": "qa", "prompt_id": "old", "hook_event_name": "JoroTurnSettled"})
             self.assertEqual(helper.state()["active_count"], 1)
-            helper.claude_hook({**common, "hook_event_name": "Notification", "notification_type": "idle_prompt"})
+            helper.claude_hook({"session_id": "qa", "prompt_id": None, "hook_event_name": "JoroTurnSettled"})
+            self.assertEqual(helper.state()["active_count"], 1)
+            helper.claude_hook({"session_id": "qa", "prompt_id": "new", "hook_event_name": "JoroTurnSettled"})
             self.assertEqual(helper.state()["active_count"], 0)
 
     def test_claude_session_end_clears_its_claim(self):
         with patch.object(helper, "claude_owner", return_value=os.getpid()):
-            helper.claude_hook({"session_id": "qa", "hook_event_name": "UserPromptSubmit"})
-            helper.claude_hook({"session_id": "qa", "hook_event_name": "SessionEnd"})
+            helper.claude_hook({"session_id": "qa", "prompt_id": "p", "hook_event_name": "JoroTurnStart"})
+            helper.claude_hook({"session_id": "qa", "prompt_id": "other", "hook_event_name": "JoroSessionEnd"})
         self.assertEqual(helper.state()["active_count"], 0)
+
+    def test_old_claude_hook_events_are_ignored(self):
+        with patch.object(helper, "claude_owner", return_value=os.getpid()):
+            for event in ("UserPromptSubmit", "PreToolUse", "Stop", "Notification", "SessionEnd"):
+                helper.claude_hook({"session_id": "qa", "prompt_id": "p", "hook_event_name": event,
+                                    "notification_type": "idle_prompt"})
+        self.assertEqual(helper.state()["claim_count"], 0)
 
     def test_repeated_release_is_safe(self):
         helper.claim(self.event())

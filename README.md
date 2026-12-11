@@ -16,7 +16,10 @@ not part of this release.
 - Python 3.12 or newer (developed and tested on Python 3.14).
   The snapshot window uses Tkinter, included in the default python.org
   Windows installation.
-- Claude Code and/or OpenCode, if you want activity detection for them.
+- Claude Code and/or OpenCode, if you want activity detection for them. Claude
+  Code detection uses a Claude Code mod, so it needs a Claude Code version that
+  loads mods (tested on 2.1.332; the 2.1.175 CLI does not). Older Claude Code
+  versions get no keep-awake from Joro.
 - Internet access on the first install so the installer can download the tray
   dependencies into a private environment.
 
@@ -30,12 +33,15 @@ folder:
 python setup-scripts/install_keep_awake.py
 ```
 
-The installer copies the helper, tray, OpenCode plugin, procedure and itself
-into `%LOCALAPPDATA%\Joro\keep-awake`, creates a private `.venv` there with
-pystray and Pillow, adds Joro's Claude Code hooks, and installs a
-`joro-keep-awake` skill for both clients. It preserves unrelated Claude settings
-and hooks, does not edit OpenCode's JSONC configuration, does not start the
-helper, and does not enable sign-in startup.
+The installer copies the helper, tray, Claude Code mod, OpenCode plugin,
+procedure and itself into `%LOCALAPPDATA%\Joro\keep-awake`, creates a private
+`.venv` there with pystray and Pillow, and installs a `joro-keep-awake` skill
+for both clients. It switches the Claude Code mod on by adding its folder to
+`CLAUDE_CODE_PLUGIN_DIRS` in the `env` block of `~/.claude/settings.json`, next
+to any folders already listed there, and removes the Claude Code hooks earlier
+Joro versions added. It keeps a backup of the settings file, preserves
+unrelated Claude settings and hooks, does not edit OpenCode's JSONC
+configuration, does not start the helper, and does not enable sign-in startup.
 
 Then start monitoring before beginning fresh work:
 
@@ -45,9 +51,17 @@ python "$env:LOCALAPPDATA/Joro/keep-awake/scripts/windows/keep_awake.py" status
 python "$env:LOCALAPPDATA/Joro/keep-awake/scripts/windows/keep_awake.py" stop
 ```
 
-Start a new Claude Code session after installing its hooks. OpenCode discovers
-the installed global plugin by itself. Work that was already in flight when the
-adapters loaded is not discovered retroactively.
+Start a new Claude Code session after installing; the mod loads when a session
+starts. OpenCode discovers the installed global plugin by itself. Work that was
+already in flight when the adapters loaded is not discovered retroactively.
+
+In Claude Code, Joro keeps the PC awake from the moment a turn starts until it
+has really finished: the mod releases only when the turn ends with no
+background task still running, no scheduled wakeup (`/loop`, `ScheduleWakeup`,
+a session cron) pending and no subagent still working. A blocked Stop hook does
+not end the turn. When background work finishes or a scheduled wakeup fires,
+Claude Code starts a new turn and Joro holds the PC awake again. Pressing Esc
+releases right away unless that turn started background work.
 
 When an OpenCode background shell returns a result to its parent session, Joro
 keeps its Windows request active while the parent handles the result. Once
@@ -169,8 +183,9 @@ the log records what happened.
 | `scripts/windows/joro_watcher/power_snapshot.py` | Runs the on-demand `powercfg /requests` diagnostic and groups its output. |
 | `scripts/windows/joro_watcher/snapshot_viewer.py` | Shows one snapshot in a separate unelevated process and closes when the tray exits. |
 | `scripts/windows/joro_watcher/event_log.py` | Serializes writers and rotation for the bounded log. |
+| `integrations/claude/joro-keep-awake/` | Claude Code mod: claims at each turn start, and at turn end releases only when the turn's last accepted Stop listed no background task or scheduled wakeup and no subagent is live (`hooks/rule.ts`). It sends the helper event names and session/prompt ids only. |
 | `integrations/opencode/index.js` | Tracks model/compaction work and managed shells; permission and form waits suspend the foreground contribution. |
-| `setup-scripts/install_keep_awake.py` | Installs owned files, merges Claude hooks, installs the clients' skill and supports ownership-checked uninstall. |
+| `setup-scripts/install_keep_awake.py` | Installs owned files, switches the Claude Code mod on in Claude's settings, installs the clients' skill and supports ownership-checked uninstall. |
 | `procedures/keep-awake.md` | The agent-facing install, control, startup and uninstall procedure. |
 
 The helper and tray are separate processes. Activity records are atomic local
@@ -190,10 +205,15 @@ the same unsafe job. No scheduled task, service or startup setting is created.
 - **Modern Standby battery protection is not endurance-verified.** Windows can
   withdraw system/execution requests on battery power. Do not claim that this
   helper guarantees unlocked, unplugged operation.
-- Claude Code release depends on a matching idle-notification prompt identity.
-  If the client omits it, protection stays on conservatively until session end,
-  process exit or manual `stop`. Permission prompts intentionally keep
-  protection.
+- Claude Code coverage needs a mod-capable Claude Code. The release rule was
+  measured on 2.1.332 in VS Code, one sample per case. When the mod cannot read
+  what it needs (no prompt id, missing task lists, unreadable subagents), it
+  keeps protection until a later turn ends cleanly, the session ends, the
+  process exits or you run `stop`. Permission prompts keep protection because
+  the turn is still running. After pressing Esc, a process that the cancelled
+  command left behind is not tracked.
+- A recurring scheduled task in a Claude Code session keeps the PC awake for as
+  long as it stays scheduled.
 - Only work observed after the adapters load is covered. OpenCode-managed shells
   are tracked; detached descendants are not discovered automatically. Treat a
   monitoring error as a reason to investigate, not as evidence of protection.

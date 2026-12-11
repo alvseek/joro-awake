@@ -240,14 +240,15 @@ def claude_owner():
 
 
 def claude_hook(data):
+    # Joro's Claude Code mod sends these three events. A turn settles only when the
+    # mod saw it end with no background task, scheduled wakeup or live subagent left;
+    # the prompt check keeps a late settle from clearing a newer turn's claim.
     event = data.get("hook_event_name")
-    if event not in ("UserPromptSubmit", "PreToolUse", "Notification", "SessionEnd"):
+    if event not in ("JoroTurnStart", "JoroTurnSettled", "JoroSessionEnd"):
         return
-    if event == "Notification" and data.get("notification_type") != "idle_prompt":
-        return
-    claim({"client": "claude", "producer": "hooks", "work": data["session_id"],
-           "pid": claude_owner(), "active": event in ("UserPromptSubmit", "PreToolUse"),
-           "prompt": data.get("prompt_id"), "check_prompt": event == "Notification"})
+    claim({"client": "claude", "producer": "mod", "work": data["session_id"],
+           "pid": claude_owner(), "active": event == "JoroTurnStart",
+           "prompt": data.get("prompt_id"), "check_prompt": event == "JoroTurnSettled"})
 
 
 def state():
